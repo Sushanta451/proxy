@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -90,6 +91,20 @@ bool set_nonblocking(int fd)
     if (flags == -1 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1)
     {
         std::cerr << "fcntl(O_NONBLOCK): " << std::strerror(errno) << '\n';
+        return false;
+    }
+    return true;
+}
+
+// --chunk sends a read as several small writes instead of one. Nagle's
+// algorithm would just glue them back together on the wire, so the far
+// socket of a chunked direction needs it off.
+bool set_tcp_nodelay(int fd)
+{
+    int on{1};
+    if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, static_cast<socklen_t>(sizeof(on))) == -1)
+    {
+        std::cerr << "setsockopt(TCP_NODELAY): " << std::strerror(errno) << '\n';
         return false;
     }
     return true;
@@ -440,6 +455,11 @@ bool relay(int down, int up, const Options& opts)
     const size_t chunk_u_to_c{applies_to_u_to_c(opts.faults.direction)
                                   ? static_cast<size_t>(opts.faults.chunk_bytes)
                                   : 0};
+
+    if ((chunk_c_to_u > 0 && !set_tcp_nodelay(up)) || (chunk_u_to_c > 0 && !set_tcp_nodelay(down)))
+    {
+        return false;
+    }
 
     // A side is watched for input on behalf of the direction it feeds, and for
     // room on behalf of the direction that writes to it.
