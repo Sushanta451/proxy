@@ -247,6 +247,9 @@ struct Direction
     std::deque<HeldChunk> held;
     std::string pending;
     unsigned long long relayed{0};
+    // The due time of the last chunk pushed into `held`: TCP is ordered, so
+    // --jitter can never let a later chunk become due before an earlier one.
+    std::chrono::steady_clock::time_point last_due{};
 };
 
 // Bytes still queued in `d.held`, counted against the high-water mark exactly
@@ -331,9 +334,11 @@ bool flush(Direction& d)
     return true;
 }
 
-// `delay` is this direction's --delay, already zeroed out by the caller if
-// --direction does not select it.
-bool read_side(Direction& d, std::chrono::milliseconds delay)
+// `delay` and `jitter` are this direction's --delay and --jitter, zeroed by
+// the caller if --direction excludes it. Each chunk draws its own wait from
+// `faults.rng`, uniform in [delay-jitter, delay+jitter] and clamped at 0.
+bool read_side(Direction& d, FaultState& faults, std::chrono::milliseconds delay,
+               std::chrono::milliseconds jitter)
 {
     char buf[kBufferSize];
     ssize_t received{recv(d.from, buf, sizeof(buf), 0)};
@@ -369,8 +374,19 @@ bool read_side(Direction& d, std::chrono::milliseconds delay)
     // and the tests read this log while the proxy is still alive. Flush.
     std::cout << std::endl;
 
+    auto wait{delay};
+    if (jitter.count() > 0)
+    {
+        auto low{std::max<std::chrono::milliseconds::rep>(delay.count() - jitter.count(), 0)};
+        std::uniform_int_distribution<std::chrono::milliseconds::rep> dist{low, delay.count() +
+                                                                                    jitter.count()};
+        wait = std::chrono::milliseconds{dist(faults.rng)};
+    }
+
     auto now{std::chrono::steady_clock::now()};
-    d.held.push_back({now + delay, std::string(buf, count)});
+    auto due{std::max(now + wait, d.last_due)};
+    d.last_due = due;
+    d.held.push_back({due, std::string(buf, count)});
     release(d, now);
     return flush(d);
 }
@@ -392,7 +408,7 @@ bool wants_read(const Direction& d)
 // a client that has finished its request still needs the response to come back.
 bool relay(int down, int up, const Options& opts)
 {
-    [[maybe_unused]] FaultState faults{opts.faults};
+    FaultState faults{opts.faults};
 
     Direction to_upstream{down, up, "c>u"};
     Direction to_downstream{up, down, "u>c"};
@@ -401,6 +417,10 @@ bool relay(int down, int up, const Options& opts)
         applies_to_c_to_u(opts.faults.direction) ? opts.faults.delay_ms : 0};
     const std::chrono::milliseconds delay_u_to_c{
         applies_to_u_to_c(opts.faults.direction) ? opts.faults.delay_ms : 0};
+    const std::chrono::milliseconds jitter_c_to_u{
+        applies_to_c_to_u(opts.faults.direction) ? opts.faults.jitter_ms : 0};
+    const std::chrono::milliseconds jitter_u_to_c{
+        applies_to_u_to_c(opts.faults.direction) ? opts.faults.jitter_ms : 0};
 
     // A side is watched for input on behalf of the direction it feeds, and for
     // room on behalf of the direction that writes to it.
@@ -450,6 +470,7 @@ bool relay(int down, int up, const Options& opts)
             Direction& feeds{r.fd == down ? to_upstream : to_downstream};
             Direction& drains{r.fd == down ? to_downstream : to_upstream};
             std::chrono::milliseconds delay{r.fd == down ? delay_c_to_u : delay_u_to_c};
+            std::chrono::milliseconds jitter{r.fd == down ? jitter_c_to_u : jitter_u_to_c};
             if (r.writable && !drains.pending.empty() && !flush(drains))
             {
                 return false;
@@ -457,7 +478,8 @@ bool relay(int down, int up, const Options& opts)
             // epoll reports EPOLLERR/EPOLLHUP even at zero interest, so a reset
             // on a fully throttled direction needs r.writable (trouble sets it
             // too) to force the read past wants_read's backpressure gate.
-            if (r.readable && (wants_read(feeds) || r.writable) && !read_side(feeds, delay))
+            if (r.readable && (wants_read(feeds) || r.writable) &&
+                !read_side(feeds, faults, delay, jitter))
             {
                 return false;
             }
