@@ -57,6 +57,21 @@ int main()
     CHECK(!tcptap::parse_ms("", ms));
     CHECK(!tcptap::parse_ms("12x", ms));
 
+    std::uint64_t bytes{0};
+    CHECK(tcptap::parse_bytes("0", bytes) && bytes == 0);
+    CHECK(tcptap::parse_bytes("4096", bytes) && bytes == 4096);
+    CHECK(tcptap::parse_bytes("4K", bytes) && bytes == 4096);
+    CHECK(tcptap::parse_bytes("1M", bytes) && bytes == 1048576);
+    CHECK(tcptap::parse_bytes("18446744073709551615", bytes) && bytes == 18446744073709551615ULL);
+    CHECK(!tcptap::parse_bytes("-1", bytes));
+    CHECK(!tcptap::parse_bytes("", bytes));
+    CHECK(!tcptap::parse_bytes("12x", bytes));
+    CHECK(!tcptap::parse_bytes("4k", bytes));
+    CHECK(!tcptap::parse_bytes("1m", bytes));
+    CHECK(!tcptap::parse_bytes("4KB", bytes));
+    CHECK(!tcptap::parse_bytes("18446744073709551615K", bytes));
+    CHECK(!tcptap::parse_bytes("18446744073709551615M", bytes));
+
     std::string host;
     std::string up_port;
     CHECK(tcptap::split_upstream("example.com:80", host, up_port) && host == "example.com" &&

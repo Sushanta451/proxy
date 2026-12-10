@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -80,6 +81,44 @@ inline bool parse_ms(const char* text, std::uint32_t& out)
         return false;
     }
     out = static_cast<std::uint32_t>(value);
+    return true;
+}
+
+// A byte count for size-based flags (--chunk, --rate): a plain integer, or
+// one with a K or M suffix (1024-based). Like parse_seed, strtoull would
+// quietly accept "-1" and leading spaces, so the first character has to be a
+// digit; the multiply is checked so a huge value with a suffix reports
+// failure instead of silently wrapping.
+inline bool parse_bytes(const char* text, std::uint64_t& out)
+{
+    char* end{nullptr};
+    errno = 0;
+    std::uint64_t value{std::strtoull(text, &end, 10)};
+    if (*text < '0' || *text > '9' || errno != 0 || end == text)
+    {
+        return false;
+    }
+
+    std::uint64_t multiplier{1};
+    if (*end == 'K' && *(end + 1) == '\0')
+    {
+        multiplier = 1024ULL;
+    }
+    else if (*end == 'M' && *(end + 1) == '\0')
+    {
+        multiplier = 1024ULL * 1024ULL;
+    }
+    else if (*end != '\0')
+    {
+        return false;
+    }
+
+    if (value != 0 && value > std::numeric_limits<std::uint64_t>::max() / multiplier)
+    {
+        return false;
+    }
+
+    out = value * multiplier;
     return true;
 }
 
