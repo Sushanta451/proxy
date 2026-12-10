@@ -21,14 +21,16 @@ enum class FaultDirection
     Both
 };
 
-// What --seed, --direction and --delay decided, parsed into Options by
-// parse_args.
+// What --seed, --direction, --delay and --jitter decided, parsed into Options
+// by parse_args.
 struct FaultConfig
 {
     FaultDirection direction{FaultDirection::Both};
     std::uint32_t seed{0};
     bool seeded{false};
     std::uint32_t delay_ms{0};
+    std::uint32_t jitter_ms{0};
+    std::uint64_t chunk_bytes{0};
 };
 
 // Per-connection state a fault needs across the life of one relay. Every
