@@ -334,11 +334,12 @@ bool flush(Direction& d)
     return true;
 }
 
-// `delay` and `jitter` are this direction's --delay and --jitter, zeroed by
-// the caller if --direction excludes it. Each chunk draws its own wait from
-// `faults.rng`, uniform in [delay-jitter, delay+jitter] and clamped at 0.
+// `delay`, `jitter` and `chunk_bytes` are this direction's --delay, --jitter
+// and --chunk, zeroed by the caller if --direction excludes it. Each chunk
+// draws its own wait from `faults.rng`, uniform in [delay-jitter, delay+jitter]
+// and clamped at 0.
 bool read_side(Direction& d, FaultState& faults, std::chrono::milliseconds delay,
-               std::chrono::milliseconds jitter)
+               std::chrono::milliseconds jitter, size_t chunk_bytes)
 {
     char buf[kBufferSize];
     ssize_t received{recv(d.from, buf, sizeof(buf), 0)};
@@ -385,8 +386,20 @@ bool read_side(Direction& d, FaultState& faults, std::chrono::milliseconds delay
 
     auto now{std::chrono::steady_clock::now()};
     auto due{std::max(now + wait, d.last_due)};
-    d.last_due = due;
-    d.held.push_back({due, std::string(buf, count)});
+
+    // --chunk cuts this read into N-byte pieces, each its own held entry due
+    // 1 ms after the previous one, so they leave as separate sends rather
+    // than being coalesced back into one. Off (0), the whole read is one piece,
+    // which is exactly the pre-chunking behaviour.
+    size_t piece_size{chunk_bytes > 0 ? chunk_bytes : count};
+    for (size_t offset = 0; offset < count; offset += piece_size)
+    {
+        size_t take{std::min(piece_size, count - offset)};
+        d.held.push_back({due, std::string(buf + offset, take)});
+        d.last_due = due;
+        due += std::chrono::milliseconds{1};
+    }
+
     release(d, now);
     return flush(d);
 }
@@ -421,6 +434,12 @@ bool relay(int down, int up, const Options& opts)
         applies_to_c_to_u(opts.faults.direction) ? opts.faults.jitter_ms : 0};
     const std::chrono::milliseconds jitter_u_to_c{
         applies_to_u_to_c(opts.faults.direction) ? opts.faults.jitter_ms : 0};
+    const size_t chunk_c_to_u{applies_to_c_to_u(opts.faults.direction)
+                                  ? static_cast<size_t>(opts.faults.chunk_bytes)
+                                  : 0};
+    const size_t chunk_u_to_c{applies_to_u_to_c(opts.faults.direction)
+                                  ? static_cast<size_t>(opts.faults.chunk_bytes)
+                                  : 0};
 
     // A side is watched for input on behalf of the direction it feeds, and for
     // room on behalf of the direction that writes to it.
@@ -471,6 +490,7 @@ bool relay(int down, int up, const Options& opts)
             Direction& drains{r.fd == down ? to_downstream : to_upstream};
             std::chrono::milliseconds delay{r.fd == down ? delay_c_to_u : delay_u_to_c};
             std::chrono::milliseconds jitter{r.fd == down ? jitter_c_to_u : jitter_u_to_c};
+            size_t chunk_bytes{r.fd == down ? chunk_c_to_u : chunk_u_to_c};
             if (r.writable && !drains.pending.empty() && !flush(drains))
             {
                 return false;
@@ -479,7 +499,7 @@ bool relay(int down, int up, const Options& opts)
             // on a fully throttled direction needs r.writable (trouble sets it
             // too) to force the read past wants_read's backpressure gate.
             if (r.readable && (wants_read(feeds) || r.writable) &&
-                !read_side(feeds, faults, delay, jitter))
+                !read_side(feeds, faults, delay, jitter, chunk_bytes))
             {
                 return false;
             }

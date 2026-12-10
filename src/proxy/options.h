@@ -162,6 +162,7 @@ inline void usage(std::ostream& outstream)
 {
     outstream << "usage: tcptap --listen <port> --upstream <host>:<port> [--once] [--seed N]\n"
               << "              [--direction c>u|u>c|both] [--delay MS] [--jitter MS]\n"
+              << "              [--chunk N]\n"
               << "\n"
               << "Accepts one connection on 127.0.0.1:<port>, dials the upstream,\n"
               << "and relays bytes between them, logging every chunk and its\n"
@@ -173,7 +174,9 @@ inline void usage(std::ostream& outstream)
               << "--delay MS holds each chunk in that direction for MS milliseconds\n"
               << "before relaying it (0..600000, default 0).\n"
               << "--jitter MS varies each chunk's delay off the seeded RNG, uniform in\n"
-              << "[delay-MS, delay+MS] and clamped at 0 (0..600000, default 0).\n";
+              << "[delay-MS, delay+MS] and clamped at 0 (0..600000, default 0).\n"
+              << "--chunk N cuts each relayed read into N-byte pieces (e.g. 512, 4K, 1M),\n"
+              << "sent as separate pieces 1 ms apart instead of as one write.\n";
 }
 
 // Fills *out* from argv, printing any complaint (and the usage banner) to
@@ -231,6 +234,14 @@ inline bool parse_args(int argc, char* argv[], Options& out)
             if (!parse_ms(argv[++i], out.faults.jitter_ms))
             {
                 std::cerr << "error: --jitter wants milliseconds in 0..600000\n";
+                return false;
+            }
+        }
+        else if (flag == "--chunk" && has_value)
+        {
+            if (!parse_bytes(argv[++i], out.faults.chunk_bytes) || out.faults.chunk_bytes == 0)
+            {
+                std::cerr << "error: --chunk wants a positive byte count, e.g. 512 or 4K\n";
                 return false;
             }
         }

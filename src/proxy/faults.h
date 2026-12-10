@@ -30,6 +30,7 @@ struct FaultConfig
     bool seeded{false};
     std::uint32_t delay_ms{0};
     std::uint32_t jitter_ms{0};
+    std::uint64_t chunk_bytes{0};
 };
 
 // Per-connection state a fault needs across the life of one relay. Every
